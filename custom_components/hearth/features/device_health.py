@@ -27,7 +27,7 @@ HEALTHY_STATES = ("good", "nothing", "none", "ok")
 
 # Errorname (lowercase) -> (Methode, Cooldown in Health-Checks à 5 min)
 ERROR_ACTIONS = {
-    "invalid_clock_information": ("_react_clock_error", 6),    # 30 min
+    "invalid_clock_information": ("_react_clock_error", 2),    # 30 min
     "low_battery": ("_react_low_battery", 288),                # 24 h
     "critical_low_battery": ("_react_critical_battery", 288),  # 24 h
 }
@@ -100,8 +100,11 @@ class DeviceHealthFeature(DanfossFeature):
         )
         active: list[str] = []
         if has_error:
-            active = self._active_errors(
-                self._read_software_error_attributes(entity_id)
+            attrs = self._read_software_error_attributes(entity_id)
+            active = self._active_errors(attrs)
+            _LOGGER.debug(
+                "Health %s: state=%s attrs=%s active=%s",
+                entity_id, sw_error, attrs, active,
             )
         error_text = ", ".join(active) if active else (sw_error if has_error else None)
         diag["has_error"] = has_error
@@ -175,15 +178,11 @@ class DeviceHealthFeature(DanfossFeature):
 
     def _read_software_error_attributes(self, entity_id: str) -> dict[str, Any]:
         """Return attributes of the sibling *_software_error entity."""
-        reg = er.async_get(self.hass)
-        entry = reg.async_get(entity_id)
-        if entry is None or entry.device_id is None:
+        sibling_eid = self._build_sibling_cache(entity_id).get("software_error")
+        if sibling_eid is None:
             return {}
-        for sib in er.async_entries_for_device(reg, entry.device_id):
-            if sib.entity_id.endswith("_software_error"):
-                st = self.hass.states.get(sib.entity_id)
-                return dict(st.attributes) if st else {}
-        return {}
+        st = self.hass.states.get(sibling_eid)
+        return dict(st.attributes) if st else {}
 
     @staticmethod
     def _active_errors(attrs: dict[str, Any]) -> list[str]:
@@ -197,7 +196,7 @@ class DeviceHealthFeature(DanfossFeature):
         _LOGGER.warning(
             "Clock error on %s: triggering time sync + schedule push", entity_id
         )
-        await self._coordinator.async_on_device_error_recovery(entity_id)
+        await self._coordinator.async_resync_device(entity_id, "clock error")
 
     async def _react_low_battery(self, entity_id: str) -> None:
         self.hass.bus.async_fire(

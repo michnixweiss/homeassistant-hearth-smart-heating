@@ -633,16 +633,16 @@ class HearthCoordinator:
         )
         return feat.get_boiler_state() if feat else None
 
-    async def async_on_device_error_recovery(self, entity_id: str) -> None:
-        """Re-sync a device after error recovery (e.g., E10 cleared)."""
-        _LOGGER.info("Triggering re-sync for %s after error recovery", entity_id)
+    async def async_resync_device(self, entity_id: str, reason: str = "re-sync") -> None:
+        """Time sync + schedule push for one device."""
+        _LOGGER.info("Triggering re-sync for %s (%s)", entity_id, reason)
         area_id = None
         for area in self.store.areas.values():
             if entity_id in area.climate_entities:
                 area_id = area.area_id
                 break
         if area_id:
-            self._log_command(area_id, entity_id, "resync", True, "Error recovery re-sync")
+            self._log_command(area_id, entity_id, "resync", True, f"Re-sync: {reason}")
 
         for feature in self._danfoss_features:
             try:
@@ -654,6 +654,10 @@ class HearthCoordinator:
                 _LOGGER.exception(
                     "Re-sync failed for %s in %s", entity_id, type(feature).__name__
                 )
+
+    async def async_on_device_error_recovery(self, entity_id: str) -> None:
+        """Re-sync a device after error recovery (e.g., E10 cleared)."""
+        await self.async_resync_device(entity_id, "error recovery")
 
     # --- Actions ---
 
