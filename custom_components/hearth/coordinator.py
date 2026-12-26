@@ -447,14 +447,18 @@ class HearthCoordinator:
                 )
 
             try:
+                # Mark the command as hearth-initiated before the entity can report
+                # the new target temperature.
+                self._our_setpoints[entity_id] = (target, time.monotonic())
                 await adapter.async_set_temperature(
                     target, change_type=change_type
                 )
-                self._our_setpoints[entity_id] = (target, time.monotonic())
                 self._log_setpoint(area.area_id, entity_id, target, change_type, effective_state, current_target)
                 self._drift_since.pop(entity_id, None)
                 changed = True
             except Exception as exc:
+                # Do not leave a stale expected setpoint behind if the command failed.
+                self._our_setpoints.pop(entity_id, None)
                 self._log_command(area.area_id, entity_id, "setpoint", False,
                     f"target={target}, type={change_type}: {exc}")
                 _LOGGER.exception(
