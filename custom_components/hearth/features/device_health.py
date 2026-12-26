@@ -11,6 +11,8 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers import entity_registry as er
+
 from . import DanfossFeature
 
 if TYPE_CHECKING:
@@ -20,6 +22,15 @@ _LOGGER = logging.getLogger(__name__)
 
 # Check every 5 ticks = 5 minutes
 HEALTH_CHECK_INTERVAL_TICKS = 5
+
+HEALTHY_STATES = ("good", "nothing", "none", "ok")
+
+# Errorname (lowercase) -> (Methode, Cooldown in Health-Checks à 5 min)
+ERROR_ACTIONS = {
+    "invalid_clock_information": ("_react_clock_error", 6),    # 30 min
+    "low_battery": ("_react_low_battery", 288),                # 24 h
+    "critical_low_battery": ("_react_critical_battery", 288),  # 24 h
+}
 
 # Diagnostics to read from sibling entities
 DIAGNOSTIC_NAMES = [
@@ -46,6 +57,8 @@ class DeviceHealthFeature(DanfossFeature):
         self._previous_errors: dict[str, str | None] = {}
         # entity_id -> last known setpoint source (avoid repeated warnings)
         self._last_source: dict[str, str | None] = {}
+        # (entity_id, error_name) -> remaining checks until the next reaction
+        self._error_reaction_cooldown: dict[tuple[str, str], int] = {}
 
     async def async_tick(self, now: datetime, tick_count: int) -> None:
         if tick_count % HEALTH_CHECK_INTERVAL_TICKS != 0:
@@ -79,36 +92,68 @@ class DeviceHealthFeature(DanfossFeature):
 
         # Derive error state.
         # ZHA reports "nothing" for no error, Z2M reports "Good".
-        # Only flag known error patterns (E1, E2, ..., E10, etc.)
         sw_error = diag.get("software_error")
+        # State is just nothing/something; errornames are listed in attributes.
         has_error = (
             sw_error is not None
-            and sw_error.lower() not in ("good", "nothing", "none", "ok")
+            and sw_error.lower() not in HEALTHY_STATES
         )
+        active: list[str] = []
+        if has_error:
+            active = self._active_errors(
+                self._read_software_error_attributes(entity_id)
+            )
+        error_text = ", ".join(active) if active else (sw_error if has_error else None)
         diag["has_error"] = has_error
-        diag["error_code"] = sw_error if has_error else None
+        diag["active_errors"] = active
+        diag["error_code"] = error_text
 
         self._device_diagnostics[entity_id] = diag
 
         # Detect error transitions
         prev_error = self._previous_errors.get(entity_id)
-        if has_error and not prev_error:
+        if has_error and prev_error != error_text:
             # New error detected
             self._log_command(
                 entity_id, "health_error", False,
-                f"Error detected: {sw_error}",
+                f"Error detected: {error_text}",
             )
-            _LOGGER.warning("Danfoss error on %s: %s", entity_id, sw_error)
+            _LOGGER.warning("Danfoss error on %s: %s", entity_id, error_text)
         elif not has_error and prev_error:
             # Error cleared - trigger re-sync
             self._log_command(
                 entity_id, "health_recovery", True,
                 f"Error cleared (was: {prev_error}), triggering re-sync",
             )
-            _LOGGER.info("Danfoss error cleared on %s (was: %s), re-syncing", entity_id, prev_error)
-            await self._coordinator.async_on_device_error_recovery(entity_id)
+            _LOGGER.info("Danfoss error cleared on %s (was: %s)", entity_id, prev_error)
+            names = [n.strip().lower() for n in prev_error.split(",")]
+            no_resync = {"invalid_clock_information"}
+            if not all(n in no_resync for n in names):
+                await self._coordinator.async_on_device_error_recovery(entity_id)
 
-        self._previous_errors[entity_id] = sw_error if has_error else None
+        # reaction of active error (with cooldown)
+        active_lower = [a.lower() for a in active]
+        for key in list(self._error_reaction_cooldown):
+            if key[0] == entity_id and key[1] not in active_lower:
+                del self._error_reaction_cooldown[key]
+        for name in active:
+            entry = ERROR_ACTIONS.get(name.lower())
+            if not entry:
+                continue
+            action, cooldown = entry
+            key = (entity_id, name.lower())
+            left = self._error_reaction_cooldown.get(key, 0)
+            if left > 0:
+                self._error_reaction_cooldown[key] = left - 1
+                continue
+            self._error_reaction_cooldown[key] = cooldown
+            self._log_command(entity_id, "health_reaction", True, f"{name}: {action}")
+            try:
+                await getattr(self, action)(entity_id)
+            except Exception:
+                _LOGGER.exception("Reaction %s failed for %s", action, entity_id)
+ 
+        self._previous_errors[entity_id] = error_text if has_error else None
 
         # Detect setpoint source changes.
         # "External" / "Externally" = our integration (good)
@@ -127,6 +172,44 @@ class DeviceHealthFeature(DanfossFeature):
                 entity_id, source,
             )
         self._last_source[entity_id] = source
+
+    def _read_software_error_attributes(self, entity_id: str) -> dict[str, Any]:
+        """Return attributes of the sibling *_software_error entity."""
+        reg = er.async_get(self.hass)
+        entry = reg.async_get(entity_id)
+        if entry is None or entry.device_id is None:
+            return {}
+        for sib in er.async_entries_for_device(reg, entry.device_id):
+            if sib.entity_id.endswith("_software_error"):
+                st = self.hass.states.get(sib.entity_id)
+                return dict(st.attributes) if st else {}
+        return {}
+
+    @staticmethod
+    def _active_errors(attrs: dict[str, Any]) -> list[str]:
+        """Names of all attributes that are True (friendly_name etc. ignored)."""
+        return sorted(
+            key for key, val in attrs.items()
+            if val is True or (isinstance(val, str) and val.lower() == "true")
+        )
+
+    async def _react_clock_error(self, entity_id: str) -> None:
+        _LOGGER.warning(
+            "Clock error on %s: triggering time sync + schedule push", entity_id
+        )
+        await self._coordinator.async_on_device_error_recovery(entity_id)
+
+    async def _react_low_battery(self, entity_id: str) -> None:
+        self.hass.bus.async_fire(
+            "hearth_device_error",
+            {"entity_id": entity_id, "error": "low_battery"},
+        )
+
+    async def _react_critical_battery(self, entity_id: str) -> None:
+        self.hass.bus.async_fire(
+            "hearth_device_error",
+            {"entity_id": entity_id, "error": "critical_low_battery"},
+        )
 
     def get_device_diagnostics(self, entity_id: str) -> dict[str, Any] | None:
         """Return cached diagnostics for a device."""
