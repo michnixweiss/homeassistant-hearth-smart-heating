@@ -668,15 +668,7 @@ class HearthCoordinator:
         if area is None:
             return
 
-        # Check if this override is redundant (matches scheduled target)
-        now = dt_util.now()
-        self._ensure_materialized(area, now)
-        schedule_state = self.engine.get_current_state(area.materialized_schedule, now)
-        scheduled_temp = area.home_temp if schedule_state == STATE_HOME else area.away_temp
-        if abs(temp - scheduled_temp) < 0.05:
-            area.override = None
-        else:
-            area.override = Override(temp=temp, until=until)
+        area.override = Override(temp=temp, until=until)
         # Manual override supersedes autonomous preheat tracking
         self._preheat_active.pop(area_id, None)
         self.store.async_save()
