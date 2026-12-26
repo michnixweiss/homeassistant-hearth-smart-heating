@@ -49,7 +49,7 @@ def _detect_zigbee_backend(hass: HomeAssistant, entity_id: str) -> str | None:
     manufacturer = (device.manufacturer or "").lower()
     model = (device.model or "").lower()
 
-    is_danfoss = "danfoss" in manufacturer or "ally" in model
+    is_danfoss = "danfoss" in manufacturer and "etrv" in model
     is_popp = "d5x84yu" in manufacturer and "et093wrg" in model
     if not (is_danfoss or is_popp):
         return None
