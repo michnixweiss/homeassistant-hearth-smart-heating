@@ -21,19 +21,19 @@ _LOGGER = logging.getLogger(__name__)
 
 COMMAND_LOG_MAXLEN = 1000
 
-# Suffix patterns for finding sibling diagnostic entities on the same device.
+# Translation-key patterns for finding sibling diagnostic entities on the same device.
 # Each diagnostic name maps to a list of entity_id suffixes to try.
-DIAGNOSTIC_ENTITY_SUFFIXES: dict[str, list[str]] = {
-    "software_error": ["_software_error"],
-    "pi_heating_demand": ["_pi_heating_demand"],
-    "setpoint_change_source": ["_setpoint_change_source"],
-    "adaptation_run_status": ["_adaptation_run_status"],
-    "preheat_status": ["_preheat_status", "_pre_heat_status"],
-    "preheat_time": ["_preheat_time", "_pre_heat_time"],
-    "motor_step_counter": ["_motor_step_counter", "_motor_stepcount"],
-    "linkquality": ["_linkquality", "_lqi"],
-    "load_estimate": ["_load_estimate"],
-    "window_open": ["_window_open"],
+DIAGNOSTIC_ENTITY_TRANSLATION_KEY: dict[str, list[str]] = {
+    "software_error": ["software_error"],
+    "pi_heating_demand": ["pi_heating_demand"],
+    "setpoint_change_source": ["setpoint_change_source"],
+    "adaptation_run_status": ["adaptation_run_status"],
+    "preheat_status": ["preheat_status", "pre_heat_status"],
+    "preheat_time": ["preheat_time", "pre_heat_time"],
+    "motor_step_counter": ["motor_step_counter", "motor_stepcount"],
+    "linkquality": ["linkquality", "lqi"],
+    "load_estimate": ["load_estimate"],
+    "window_open": ["open_window_detected"],
 }
 
 
@@ -80,14 +80,12 @@ class DanfossFeature(ABC):
             entity_reg, entity_entry.device_id
         )
 
-        # Match each diagnostic name by suffix
-        for diag_name, suffixes in DIAGNOSTIC_ENTITY_SUFFIXES.items():
+       # Match each diagnostic name by translation_key
+        for diag_name, translation_keys in DIAGNOSTIC_ENTITY_TRANSLATION_KEY.items():
             for entry in device_entities:
-                eid = entry.entity_id
-                for suffix in suffixes:
-                    if eid.endswith(suffix):
-                        result[diag_name] = eid
-                        break
+                if entry.translation_key in translation_keys:
+                    result[diag_name] = entry.entity_id
+                    break
                 if diag_name in result:
                     break
 
