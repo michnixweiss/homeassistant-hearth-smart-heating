@@ -28,7 +28,7 @@ SCHEMA_SET_AREA_OVERRIDE = vol.Schema(
     {
         vol.Required("area_id"): str,
         vol.Required("temperature"): TEMP_RANGE,
-        vol.Optional("until", default="next_transition"): str,
+        vol.Optional("until", default="next_transition"): vol.Any(str, None),
     }
 )
 
