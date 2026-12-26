@@ -338,6 +338,9 @@ export class HearthPanel extends LitElement {
         box-sizing: border-box;
         border-bottom: var(--app-header-border-bottom, 1px solid var(--divider-color));
         --mdc-icon-button-size: 48px;
+        position: sticky;
+        top: 0;
+        z-index: 10;
       }
       .toolbar ha-icon-button {
         color: var(--app-header-text-color, var(--primary-text-color));
@@ -360,8 +363,8 @@ export class HearthPanel extends LitElement {
       }
       .content {
         height: calc(100% - var(--toolbar-height));
-        overflow: auto;
-        overscroll-behavior: none;
+        overflow: visible;
+        overscroll-behavior: auto;
       }
       .loading {
         padding: var(--ha-space-4, 16px);
