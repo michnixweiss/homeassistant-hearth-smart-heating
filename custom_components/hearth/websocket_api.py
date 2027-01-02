@@ -213,6 +213,7 @@ async def ws_add_area(
     )
     store.add_area(area)
     coordinator.rebuild_adapters_for_area(area)
+    coordinator.setup_window_tracking()
 
     # Write radiator_covered to Danfoss TRVs if any are marked covered
     if area.covered_entities:
@@ -269,10 +270,23 @@ async def ws_update_area(
     update_fields = {
         k: v for k, v in msg.items() if k not in ("id", "type", "area_id")
     }
+    removed = []
+    if "climate_entities" in update_fields:
+        removed = [
+            e for e in store.areas[area_id].climate_entities
+            if e not in update_fields["climate_entities"]
+        ]
+    if removed and coordinator.window_coordination:
+        await coordinator.window_coordination.async_release(removed)
     area = store.update_area(area_id, **update_fields)
 
     if "climate_entities" in update_fields:
         coordinator.rebuild_adapters_for_area(area)
+
+    if "window_sensors" in update_fields:
+        coordinator.setup_window_tracking()
+    if {"window_sensors", "covered_entities", "climate_entities"} & set(update_fields):
+        hass.async_create_task(coordinator._apply_area_now(area))
 
     # Re-push schedule to TRVs if temps changed (they're baked into the on-device schedule)
     if "home_temp" in update_fields or "away_temp" in update_fields:
@@ -303,7 +317,11 @@ async def ws_remove_area(
     coordinator = data["coordinator"]
 
     area_id = msg["area_id"]
+    area = store.areas.get(area_id)
+    if area and coordinator.window_coordination:
+        await coordinator.window_coordination.async_release(list(area.climate_entities))
     store.remove_area(area_id)
+    coordinator.setup_window_tracking()
     coordinator.command_logs.pop(area_id, None)
     connection.send_result(msg["id"], {"success": True})
     coordinator._notify_listeners()

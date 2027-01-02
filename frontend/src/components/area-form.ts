@@ -139,8 +139,8 @@ export class AreaForm extends LitElement {
       `) : nothing}
 
       ${this._section(html`
-        <h3 class="section-title ${this.useCards ? "first" : ""}">Window sensors <span class="untested-badge">UNTESTED</span></h3>
-        <p class="hint-text">Optional: Reduce heating when windows are open.</p>
+        <h3 class="section-title ${this.useCards ? "first" : ""}">Window sensors</h3>
+        <p class="hint-text">Optional: Stop heating while a window is open. Uncovered Danfoss TRVs use their window mode, all others are set to the minimum temperature.</p>
         <ha-form
           .hass=${this.hass}
           .schema=${[{ name: "window_sensors", selector: { entity: { domain: ["binary_sensor"], device_class: "window", multiple: true } } }]}
@@ -226,16 +226,6 @@ export class AreaForm extends LitElement {
         color: var(--error-color, #db4437);
         font-size: var(--ha-font-size-s, 12px);
         margin: 0 0 var(--ha-space-1, 4px);
-      }
-      .untested-badge {
-        font-size: 9px;
-        background: var(--warning-color, #ff9800);
-        color: white;
-        padding: 1px 5px;
-        border-radius: var(--ha-border-radius-pill, 9999px);
-        vertical-align: middle;
-        text-transform: none;
-        letter-spacing: 0;
       }
     `,
   ];

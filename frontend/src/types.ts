@@ -121,6 +121,8 @@ export interface AreaState {
   covered_entities: string[];
   window_sensors: string[];
   window_open: boolean | null;
+  /** Active reasons that keep the area from heating, e.g. "window" */
+  heating_hold: string[];
   preheat: {
     active_until: string;
     transition_at?: string;

@@ -1873,8 +1873,8 @@ import{t as k,v as R,g as Ne,e as Me,m as we,d as ve,i as y,n as h,r as p,a as x
       `):l}
 
       ${this._section(o`
-        <h3 class="section-title ${this.useCards?"first":""}">Window sensors <span class="untested-badge">UNTESTED</span></h3>
-        <p class="hint-text">Optional: Reduce heating when windows are open.</p>
+        <h3 class="section-title ${this.useCards?"first":""}">Window sensors</h3>
+        <p class="hint-text">Optional: Stop heating while a window is open. Uncovered Danfoss TRVs use their window mode, all others are set to the minimum temperature.</p>
         <ha-form
           .hass=${this.hass}
           .schema=${[{name:"window_sensors",selector:{entity:{domain:["binary_sensor"],device_class:"window",multiple:!0}}}]}
@@ -1934,16 +1934,6 @@ import{t as k,v as R,g as Ne,e as Me,m as we,d as ve,i as y,n as h,r as p,a as x
         color: var(--error-color, #db4437);
         font-size: var(--ha-font-size-s, 12px);
         margin: 0 0 var(--ha-space-1, 4px);
-      }
-      .untested-badge {
-        font-size: 9px;
-        background: var(--warning-color, #ff9800);
-        color: white;
-        padding: 1px 5px;
-        border-radius: var(--ha-border-radius-pill, 9999px);
-        vertical-align: middle;
-        text-transform: none;
-        letter-spacing: 0;
       }
     `];Z([h({attribute:!1})],j.prototype,"hass",2);Z([h({attribute:!1})],j.prototype,"hearthState",2);Z([h({attribute:!1})],j.prototype,"data",2);Z([h()],j.prototype,"areaId",2);Z([h({type:Boolean})],j.prototype,"showMinMax",2);Z([h({type:Boolean})],j.prototype,"useCards",2);Z([h({type:Boolean})],j.prototype,"showCustomizeSchedule",2);Z([h({attribute:!1})],j.prototype,"excludeClimateEntities",2);j=Z([w("area-form")],j);var zt=Object.defineProperty,It=Object.getOwnPropertyDescriptor,U=(e,t,a,s)=>{for(var i=s>1?void 0:s?It(t,a):t,r=e.length-1,n;r>=0;r--)(n=e[r])&&(i=(s?n(t,a,i):n(i))||i);return s&&i&&zt(t,a,i),i};let I=class extends x{constructor(){super(...arguments),this.areaId="",this.narrow=!1,this._formData=null,this._loading=!1,this._confirmDelete=!1,this._dirty=!1}get _area(){return this.hearthState.areas[this.areaId]}connectedCallback(){super.connectedCallback(),this._syncFromState(),this._updateToolbar()}willUpdate(e){e.has("areaId")&&(this._syncFromState(),this._updateToolbar()),e.has("hearthState")&&!this._dirty&&this._syncFromState()}_syncFromState(){const e=this._area;e&&(this._formData={climate_entities:[...e.climate_entities??[]],covered_entities:[...e.covered_entities??[]],temperature_sensors:e.temperature_sensors??[],window_sensors:e.window_sensors??[],home_temp:e.home_temp,away_temp:e.away_temp,min_temp:e.min_temp,max_temp:e.max_temp,schedule_id:e.schedule_id??""},this._dirty=!1,this._confirmDelete=!1)}_updateToolbar(){const e=this._area,t=e?pe(e):this.areaId;this.dispatchEvent(new CustomEvent("set-toolbar",{detail:{title:`${t} - Settings`,backPath:`/area/${this.areaId}`},bubbles:!0,composed:!0}))}_navigate(e){this.dispatchEvent(new CustomEvent("navigate",{detail:{path:e},bubbles:!0}))}_onFormChanged(e){this._formData=e.detail,this._dirty=!0}async _save(){if(!this._formData)return;const e=this._formData,t=this.hearthState.global.default_min_temp,a=this.hearthState.global.default_max_temp,s=de(e.min_temp,t,a),i=de(e.max_temp,t,a);this._loading=!0;try{await this.api.updateArea(this.areaId,{home_temp:de(e.home_temp,s,i),away_temp:de(e.away_temp,s,i),min_temp:s,max_temp:i,climate_entities:e.climate_entities,covered_entities:e.covered_entities,temperature_sensors:e.temperature_sensors,window_sensors:e.window_sensors,schedule_id:e.schedule_id||null}),this._dirty=!1}catch(r){console.error("Failed to save area settings:",r)}this._loading=!1}_isSharedSchedule(){var e;return(e=this._formData)!=null&&e.schedule_id?Object.values(this.hearthState.areas).filter(t=>t.schedule_id===this._formData.schedule_id).length>1:!1}async _customizeSchedule(){var t;const e=this._area;if(!(!e||!((t=this._formData)!=null&&t.schedule_id))){this._loading=!0;try{const a=`${this.areaId}_custom`;await this.api.duplicateSchedule({source_schedule_id:this._formData.schedule_id,new_schedule_id:a,new_name:`${pe(e)} Schedule`,area_id:this.areaId}),this._formData={...this._formData,schedule_id:a}}catch(a){console.error("Failed to customize schedule:",a)}this._loading=!1}}async _syncSchedule(){this._loading=!0;try{await this.api.syncSchedule(this.areaId)}catch(e){console.error("Failed to sync schedule:",e)}this._loading=!1}async _handleDelete(){this._loading=!0;try{await this.api.removeArea(this.areaId),this._navigate("/")}catch(e){console.error("Failed to remove area:",e)}this._loading=!1}_getExcludedClimateEntities(){const e=[];for(const[t,a]of Object.entries(this.hearthState.areas))if(t!==this.areaId)for(const s of a.climate_entities)e.push(s);return e}render(){return!this._formData||!this._area?o`<div class="container"><p>Area not found.</p></div>`:o`
       <div class="container">

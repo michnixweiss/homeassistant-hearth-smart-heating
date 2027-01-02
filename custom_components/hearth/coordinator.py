@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import deque
@@ -21,6 +22,7 @@ from homeassistant.util import dt as dt_util
 from .adapters import create_adapter
 from .adapters.base import DeviceAdapter
 from .const import STATE_AWAY, STATE_HOME, STATE_OFF
+from .heating_hold import DELIVERY_SETPOINT, HeatingHolds
 from .models import AreaConfig, Override, WeeklySchedule
 from .schedule_engine import ScheduleEngine
 from .store import HearthStore
@@ -47,6 +49,10 @@ IN_FLIGHT_SETPOINT_TTL_SEC = 600  # 10 min
 # added).
 DRIFT_WARNING_THRESHOLD_SEC = 120  # 2 min
 
+# A sleeping TRV may report a setpoint long after it was sent. Within this time
+# the first report of each sent value is not mistaken for a physical dial turn.
+SETPOINT_ECHO_TTL_SEC = 900  # 15 min
+
 
 class HearthCoordinator:
     """Coordinates schedule evaluation, setpoint application, and state updates."""
@@ -67,6 +73,13 @@ class HearthCoordinator:
         self._danfoss_features: list = []
         self._tick_counter: int = 0
         self._dial_unsub: CALLBACK_TYPE | None = None
+        self._window_unsub: CALLBACK_TYPE | None = None
+        self.holds = HeatingHolds(self)
+        # Sent setpoints not yet reported back: entity_id -> {target: monotonic}
+        self._echoes: dict[str, dict[float, float]] = {}
+        self.window_coordination = None
+        # Serialises evaluation per area (tick vs. window events)
+        self._area_locks: dict[str, asyncio.Lock] = {}
         # Track setpoints we send to distinguish our changes from physical dial turns
         self._our_setpoints: dict[str, tuple[float, float]] = {}  # entity_id -> (target, monotonic_time)
         # Track active preheat per area: area_id -> transition_dt (when preheat ends).
@@ -103,6 +116,7 @@ class HearthCoordinator:
         )
         await self.async_setup_presence_tracking()
         self._setup_dial_detection()
+        self.setup_window_tracking()
         _LOGGER.info(
             "Hearth coordinator started with %d areas", len(self.store.areas)
         )
@@ -110,6 +124,7 @@ class HearthCoordinator:
     async def async_stop(self) -> None:
         """Stop the coordinator."""
         self._teardown_dial_detection()
+        self._teardown_window_tracking()
         self._teardown_presence_tracking()
         if self._unsub_timer:
             self._unsub_timer()
@@ -138,7 +153,48 @@ class HearthCoordinator:
         # Re-setup dial detection when entities change
         self._setup_dial_detection()
 
+    # --- Window tracking ---
+
+    def setup_window_tracking(self) -> None:
+        """React to window sensors immediately instead of on the next tick."""
+        self._teardown_window_tracking()
+        sensors = {
+            sensor_id
+            for area in self.store.areas.values()
+            for sensor_id in area.window_sensors or []
+        }
+        if sensors:
+            self._window_unsub = async_track_state_change_event(
+                self.hass, list(sensors), self._handle_window_change
+            )
+
+    def _teardown_window_tracking(self) -> None:
+        if self._window_unsub:
+            self._window_unsub()
+            self._window_unsub = None
+
+    @callback
+    def _handle_window_change(self, event) -> None:
+        sensor_id = event.data["entity_id"]
+        for area in self.store.areas.values():
+            if sensor_id in (area.window_sensors or []):
+                self.hass.async_create_task(self._apply_area_now(area))
+
     # --- Physical dial turn detection ---
+
+    def _expect_echo(self, entity_id: str, target: float) -> None:
+        self._echoes.setdefault(entity_id, {})[round(target, 1)] = time.monotonic()
+
+    def _consume_echo(self, entity_id: str, reported: float) -> bool:
+        """True once for each recently sent value."""
+        sent = self._echoes.get(entity_id, {})
+        for target, sent_at in list(sent.items()):
+            if time.monotonic() - sent_at >= SETPOINT_ECHO_TTL_SEC:
+                del sent[target]
+            elif abs(target - reported) < SETPOINT_MATCH_TOLERANCE:
+                del sent[target]
+                return True
+        return False
 
     def _setup_dial_detection(self) -> None:
         """Subscribe to climate entity state changes to detect physical dial turns."""
@@ -172,15 +228,13 @@ class HearthCoordinator:
         if abs(new_target - old_target) < 0.05:
             return
 
-        # 1) Confirmation: this matches a setpoint we sent within the last 120s
-        if entity_id in self._our_setpoints:
-            our_temp, sent_at = self._our_setpoints[entity_id]
-            if abs(our_temp - new_target) < SETPOINT_MATCH_TOLERANCE and (
-                time.monotonic() - sent_at
-            ) < 120:
+        # 1) Confirmation: this matches a setpoint we sent recently
+        if self._consume_echo(entity_id, new_target):
+            pending = self._our_setpoints.get(entity_id)
+            if pending and abs(pending[0] - new_target) < SETPOINT_MATCH_TOLERANCE:
                 del self._our_setpoints[entity_id]
-                self._notify_listeners()
-                return
+            self._notify_listeners()
+            return
 
         area_id = self._find_area_for_entity(entity_id)
         if not area_id:
@@ -223,7 +277,7 @@ class HearthCoordinator:
                     entity_id, area_id, old_target, new_target, int(seconds_until / 60),
                     "warming" if warming else "setback",
                 )
-                if warming:
+                if warming and not self.holds.reasons(area):
                     self.hass.async_create_task(
                         self._propagate_preheat(area, entity_id, upcoming_temp)
                     )
@@ -256,6 +310,7 @@ class HearthCoordinator:
                 # Sibling already preheated autonomously - nothing to do
                 continue
             try:
+                self._expect_echo(entity_id, target_temp)
                 await adapter.async_set_temperature(target_temp, change_type="schedule")
                 self._our_setpoints[entity_id] = (target_temp, time.monotonic())
                 self._log_command(
@@ -264,6 +319,7 @@ class HearthCoordinator:
                 )
                 sent += 1
             except Exception as exc:
+                self._consume_echo(entity_id, target_temp)
                 self._log_command(
                     area.area_id, entity_id, "preheat_propagate", False, str(exc),
                 )
@@ -297,13 +353,14 @@ class HearthCoordinator:
         from .features.window_coordination import WindowCoordinationFeature
 
         args = (self.hass, self.store, self._adapters, self.command_logs, self.feature_status)
+        self.window_coordination = WindowCoordinationFeature(*args, coordinator=self)
         self._danfoss_features = [
+            self.window_coordination,
             DeviceHealthFeature(*args, coordinator=self),
             TimeSyncFeature(*args),
             ExternalTempFeature(*args),
             LoadBalancingFeature(*args),
             SchedulePushFeature(*args, coordinator=self),
-            WindowCoordinationFeature(*args),
             BoilerControlFeature(*args),
         ]
         _LOGGER.info("Danfoss features initialized: %d modules", len(self._danfoss_features))
@@ -357,6 +414,11 @@ class HearthCoordinator:
 
     async def _evaluate_area(self, area: AreaConfig, now) -> bool:
         """Evaluate an area and apply setpoint if needed. Returns True if state changed."""
+        lock = self._area_locks.setdefault(area.area_id, asyncio.Lock())
+        async with lock:
+            return await self._evaluate_area_locked(area, now)
+
+    async def _evaluate_area_locked(self, area: AreaConfig, now) -> bool:
         changed = False
 
         # Ensure materialized schedule is up to date (rolling forward)
@@ -376,12 +438,17 @@ class HearthCoordinator:
             del self._preheat_active[area.area_id]
             active_until = None
 
+        if self.holds.window_changed(area):
+            changed = True
+        if self.window_coordination:
+            await self.window_coordination.async_sync_area(area, now)
+
         # Compute state
         state = self.engine.compute_area_state(
             area, self.store.global_config, now
         )
-        target = state["target_temp"]
-        if target is None:
+        area_target = state["target_temp"]
+        if area_target is None:
             return changed
 
         # If preheat is active and the user hasn't overridden, resolve the
@@ -403,6 +470,17 @@ class HearthCoordinator:
             adapter = self._adapters.get(entity_id)
             if adapter is None:
                 continue
+            target = area_target
+            entity_change_type = change_type
+            entity_state = effective_state
+            entity_upcoming = upcoming_temp
+            held = self.holds.delivery(area, entity_id) == DELIVERY_SETPOINT
+            if held:
+                target = self._hold_temp(area, entity_id)
+                # Close the valve right away, like a turn at the dial
+                entity_change_type = "user"
+                entity_state = "+".join(self.holds.reasons(area))
+                entity_upcoming = None
             current_target = adapter.get_target_temperature()
             if current_target is not None and abs(current_target - target) <= 0.05:
                 self._drift_since.pop(entity_id, None)
@@ -416,9 +494,9 @@ class HearthCoordinator:
             # the upcoming scheduled target - let it warm up without us forcing
             # it back. Siblings that aren't preset fall through and reconcile.
             if (
-                upcoming_temp is not None
+                entity_upcoming is not None
                 and current_target is not None
-                and abs(current_target - upcoming_temp) < SETPOINT_MATCH_TOLERANCE
+                and abs(current_target - entity_upcoming) < SETPOINT_MATCH_TOLERANCE
             ):
                 continue
 
@@ -450,22 +528,32 @@ class HearthCoordinator:
                 # Mark the command as hearth-initiated before the entity can report
                 # the new target temperature.
                 self._our_setpoints[entity_id] = (target, time.monotonic())
+                self._expect_echo(entity_id, target)
                 await adapter.async_set_temperature(
-                    target, change_type=change_type
+                    target, change_type=entity_change_type
                 )
-                self._log_setpoint(area.area_id, entity_id, target, change_type, effective_state, current_target)
+                self._log_setpoint(area.area_id, entity_id, target, entity_change_type, entity_state, current_target)
                 self._drift_since.pop(entity_id, None)
                 changed = True
             except Exception as exc:
                 # Do not leave a stale expected setpoint behind if the command failed.
                 self._our_setpoints.pop(entity_id, None)
+                self._consume_echo(entity_id, target)
                 self._log_command(area.area_id, entity_id, "setpoint", False,
-                    f"target={target}, type={change_type}: {exc}")
+                    f"target={target}, type={entity_change_type}: {exc}")
                 _LOGGER.exception(
                     "Failed to set temperature on %s", entity_id
                 )
 
         return changed
+
+    def _hold_temp(self, area: AreaConfig, entity_id: str) -> float:
+        """Frost setpoint for a held TRV, within what the entity accepts."""
+        state = self.hass.states.get(entity_id)
+        device_min = state.attributes.get("min_temp") if state else None
+        if device_min is None:
+            return area.min_temp
+        return max(area.min_temp, float(device_min))
 
     def _ensure_materialized(self, area: AreaConfig, now) -> bool:
         """Ensure area has an up-to-date materialized schedule. Returns True if regenerated."""
@@ -559,13 +647,11 @@ class HearthCoordinator:
         )
 
     def _get_window_state(self, area_id: str) -> bool | None:
-        """Get window open state for an area."""
-        from .features.window_coordination import WindowCoordinationFeature
-        feat = next(
-            (f for f in self._danfoss_features if isinstance(f, WindowCoordinationFeature)),
-            None,
-        )
-        return feat.get_window_state(area_id) if feat else None
+        """Get window open state for an area, None if it has no sensors."""
+        area = self.store.areas.get(area_id)
+        if not area or not area.window_sensors:
+            return None
+        return self.holds.is_window_open(area)
 
     def _get_preheat_state(self, area_id: str):
         """Return scheduled-prep state dict for an area, or None if not active."""
@@ -1031,6 +1117,7 @@ class HearthCoordinator:
             "covered_entities": area.covered_entities,
             "window_sensors": area.window_sensors,
             "window_open": self._get_window_state(area.area_id),
+            "heating_hold": self.holds.reasons(area),
             "preheat": self._get_preheat_state(area.area_id),
             "devices": devices,
             "device_count": len(area.climate_entities),

@@ -10,7 +10,8 @@ Hearth is a local, self-hosted smart heating integration for Home Assistant. It 
 - Home, away, and vacation modes, plus presence-based auto-away
 - Manual overrides that expire at the next scheduled transition (or a chosen time)
 - Danfoss-specific features: on-device schedule push (so TRVs keep working during a Home Assistant outage), daily time sync, external room-sensor temperature injection, multi-TRV load balancing, and automatic device health monitoring that detects TRV error states and resyncs schedules and time when they recover
-- Experimental Danfoss features, not yet field-tested: window-open detection and aggregate boiler demand control
+- Window-open handling from contact sensors: uncovered Danfoss TRVs use their native window mode (with retries if the TRV does not confirm), covered Danfoss and generic TRVs are lowered to the minimum setpoint, and all return to the wanted temperature when the window closes
+- Experimental Danfoss features, not yet field-tested: aggregate boiler demand control
 - Works with both ZHA and Zigbee2MQTT, auto-detected per device
 - A custom panel: overview, per-area detail, schedule editor, statistics with charts, and a command log for diagnosing what was sent to each device and when
 - Lovelace cards for embedding a single area, a schedule bar, quick actions, or a status chip on any dashboard

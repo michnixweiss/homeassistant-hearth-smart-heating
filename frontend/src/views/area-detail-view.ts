@@ -186,7 +186,7 @@ export class AreaDetailView extends LitElement {
                 : ""}
             </div>`
           : nothing}
-        ${/* UNTESTED: Window open banner */ ""}
+        ${/* Window open banner */ ""}
         ${area.window_open === true
           ? html`<div class="window-open-banner">
               <ha-icon icon="mdi:window-open-variant"></ha-icon>
