@@ -102,6 +102,12 @@ class DeviceHealthFeature(DanfossFeature):
         if has_error:
             attrs = self._read_software_error_attributes(entity_id)
             active = self._active_errors(attrs)
+            if not active:
+                # Z2M lists the error names in the state, comma separated
+                active = [
+                    name.strip() for name in sw_error.split(",")
+                    if name.strip().lower() in ERROR_ACTIONS
+                ]
             _LOGGER.debug(
                 "Health %s: state=%s attrs=%s active=%s",
                 entity_id, sw_error, attrs, active,

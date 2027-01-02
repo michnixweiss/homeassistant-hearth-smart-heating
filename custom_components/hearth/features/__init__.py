@@ -21,20 +21,49 @@ _LOGGER = logging.getLogger(__name__)
 
 COMMAND_LOG_MAXLEN = 1000
 
-# Translation-key patterns for finding sibling diagnostic entities on the same device.
-# Each diagnostic name maps to a list of entity_id suffixes to try.
-DIAGNOSTIC_ENTITY_TRANSLATION_KEY: dict[str, list[str]] = {
-    "software_error": ["software_error"],
-    "pi_heating_demand": ["pi_heating_demand"],
-    "setpoint_change_source": ["setpoint_change_source"],
-    "adaptation_run_status": ["adaptation_run_status"],
-    "preheat_status": ["preheat_status", "pre_heat_status"],
-    "preheat_time": ["preheat_time", "pre_heat_time"],
-    "motor_step_counter": ["motor_step_counter", "motor_stepcount"],
-    "linkquality": ["linkquality", "lqi"],
-    "load_estimate": ["load_estimate"],
-    "window_open": ["open_window_detected"],
+# Sibling diagnostic entities are found by their unique_id: unlike entity_id and
+# names it is not translated and survives renaming. Per integration:
+#   zha:  "<base>-<suffix>"                      -> value is the suffix
+#   mqtt: "<ieee>_<object_id>_<base_topic>"      -> value is the object_id (Z2M)
+# A missing platform means that integration does not expose the value.
+DIAGNOSTIC_ENTITY_UNIQUE_ID: dict[str, dict[str, str]] = {
+    "software_error": {"zha": "sw_error_code", "mqtt": "system_status_code"},
+    "pi_heating_demand": {"zha": "pi_heating_demand", "mqtt": "pi_heating_demand"},
+    "setpoint_change_source": {
+        "zha": "setpoint_change_source",
+        "mqtt": "setpoint_change_source",
+    },
+    "adaptation_run_status": {
+        "zha": "adaptation_run_status",
+        "mqtt": "adaptation_run_status",
+    },
+    "preheat_status": {"zha": "preheat_status", "mqtt": "preheat_status"},
+    "preheat_time": {"zha": "preheat_time", "mqtt": "preheat_time"},
+    "motor_step_counter": {"zha": "motor_step_counter"},
+    "linkquality": {"zha": "lqi", "mqtt": "linkquality"},
+    "load_estimate": {"zha": "load_estimate", "mqtt": "load_estimate"},
+    # 0x4000, read only
+    "window_open_internal": {
+        "zha": "open_window_detection",
+        "mqtt": "window_open_internal",
+    },
+    # 0x4003, read/write
+    "window_open_external": {
+        "zha": "external_open_window_detected",
+        "mqtt": "switch_window_open_external",
+    },
 }
+
+
+def matches_unique_id(platform: str, unique_id: str, pattern: str) -> bool:
+    """Whether a registry entry of a platform is the wanted diagnostic."""
+    if platform == "zha":
+        return unique_id.endswith(f"-{pattern}")
+    if platform == "mqtt":
+        # The base topic at the end is configurable, so only anchor the start
+        _, _, rest = unique_id.partition("_")
+        return rest.startswith(f"{pattern}_")
+    return False
 
 
 class DanfossFeature(ABC):
@@ -63,7 +92,7 @@ class DanfossFeature(ABC):
 
         ZHA and Z2M both expose Danfoss attributes as separate HA entities
         (sensor.*, binary_sensor.*, etc.) on the same device. This finds them
-        by matching entity_id suffix patterns, same approach as battery resolution.
+        by matching their unique_id.
         """
         if climate_entity_id in self._sibling_cache:
             return self._sibling_cache[climate_entity_id]
@@ -80,13 +109,14 @@ class DanfossFeature(ABC):
             entity_reg, entity_entry.device_id
         )
 
-       # Match each diagnostic name by translation_key
-        for diag_name, translation_keys in DIAGNOSTIC_ENTITY_TRANSLATION_KEY.items():
+        # Match each diagnostic name by unique_id
+        for diag_name, patterns in DIAGNOSTIC_ENTITY_UNIQUE_ID.items():
             for entry in device_entities:
-                if entry.translation_key in translation_keys:
+                pattern = patterns.get(entry.platform)
+                if pattern and matches_unique_id(
+                    entry.platform, entry.unique_id, pattern
+                ):
                     result[diag_name] = entry.entity_id
-                    break
-                if diag_name in result:
                     break
 
         self._sibling_cache[climate_entity_id] = result
