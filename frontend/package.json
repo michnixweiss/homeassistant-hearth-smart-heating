@@ -1,6 +1,6 @@
 {
   "name": "hearth-frontend",
-  "version": "0.15.0",
+  "version": "0.16.1b1",
   "private": true,
   "type": "module",
   "scripts": {
